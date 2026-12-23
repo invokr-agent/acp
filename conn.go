@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"go.lsp.dev/jsonrpc2"
 )
@@ -22,7 +24,12 @@ func bind[P, R any](f func(context.Context, P) (R, error)) method {
 		var p P
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &p); err != nil {
-				return nil, jsonrpc2.NewError(jsonrpc2.InvalidParams, err.Error())
+				return nil, NewError(ErrInvalidParams, err.Error())
+			}
+		}
+		if v, ok := any(p).(interface{ validate() error }); ok {
+			if err := v.validate(); err != nil {
+				return nil, NewError(ErrInvalidParams, err.Error())
 			}
 		}
 		return f(ctx, p)
@@ -42,10 +49,45 @@ func notify[P any](f func(context.Context, P) error) method {
 	return bind(func(ctx context.Context, p P) (any, error) { return nil, f(ctx, p) })
 }
 
+// cancellable tracks f's work under its session, so cancelling the session ends
+// f's ctx; f returning that ctx's error then answers cancelled.
+func cancellable[P, R any](s *sessions, f func(context.Context, P) (R, error), session func(P) SessionID, cancelled R) func(context.Context, P) (R, error) {
+	return func(ctx context.Context, p P) (R, error) {
+		ctx, done := s.track(ctx, session(p))
+		defer done()
+		resp, err := f(ctx, p)
+		if isCancelled(ctx, err) {
+			return cancelled, nil
+		}
+		return resp, err
+	}
+}
+
+func isCancelled(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err())
+}
+
 func call[R any](ctx context.Context, c jsonrpc2.Conn, name string, params any) (R, error) {
 	var r R
-	_, err := c.Call(ctx, name, params, &r)
+	err := callInto(ctx, c, name, params, &r)
 	return r, err
+}
+
+// callInto sends a request and waits for its answer. When ctx ends first, the
+// peer is told with $/cancel_request.
+func callInto(ctx context.Context, c jsonrpc2.Conn, name string, params, result any) error {
+	id, err := c.Call(ctx, name, params, result)
+	if !isCancelled(ctx, err) {
+		return err
+	}
+	if num, ok := id.Number(); ok { // the connection numbers its calls
+		raw := json.RawMessage(strconv.FormatInt(num, 10))
+		// Not waited for: a peer that stopped reading must not hold up the caller.
+		go func() {
+			_ = c.Notify(context.WithoutCancel(ctx), "$/cancel_request", CancelRequestNotification{RequestID: raw})
+		}()
+	}
+	return err
 }
 
 // peer is the side-independent half of a connection: dispatch, $/cancel_request
@@ -56,6 +98,8 @@ type peer struct {
 	methods map[string]method
 	ext     Extension
 	cancel  func(jsonrpc2.ID)
+	// uninitialized rejects every request but initialize; an agent sets it.
+	uninitialized atomic.Bool
 }
 
 func newPeer(rwc io.ReadWriteCloser) *peer {
@@ -76,7 +120,18 @@ func (p *peer) serve(ctx context.Context, methods map[string]method, impl any) {
 func (p *peer) handle(ctx context.Context, req *jsonrpc2.Request) (any, error) {
 	if req.IsCall() {
 		jsonrpc2.Async(ctx)
+		if p.uninitialized.Load() && req.Method() != "initialize" {
+			return nil, NewError(ErrInvalidRequest, req.Method()+" before initialize")
+		}
 	}
+	result, err := p.dispatch(ctx, req)
+	if isCancelled(ctx, err) {
+		err = NewError(ErrRequestCancelled, "request cancelled")
+	}
+	return result, err
+}
+
+func (p *peer) dispatch(ctx context.Context, req *jsonrpc2.Request) (any, error) {
 	params := json.RawMessage(req.Params())
 	if m, ok := p.methods[req.Method()]; ok {
 		return m(ctx, params)

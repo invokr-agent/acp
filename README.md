@@ -10,20 +10,28 @@ go get github.com/invokr-agent/acp
 
 ## Coverage
 
-The stable v1 schema ([`schema-v1.26.0`](https://github.com/agentclientprotocol/agent-client-protocol)):
+The stable v1 schema ([`schema-v1.39.1`](https://github.com/agentclientprotocol/agent-client-protocol)):
 
-- **Agent methods:** `initialize`, `authenticate`, `logout`, `session/new|load|resume|close|list|delete|prompt|cancel|set_mode|set_config_option`.
-- **Client methods:** `session/update`, `session/request_permission`, `fs/read_text_file|write_text_file`, `terminal/create|output|wait_for_exit|kill|release`, `elicitation/create|complete`.
+- **Agent methods:** `initialize`, `authenticate`, `logout`, `auth/status`, `session/new|load|resume|close|list|delete|prompt|cancel|set_mode|set_config_option|set_title|options`.
+- **Client methods:** `session/update`, `session/request_permission`, `fs/read_text_file|write_text_file`, `terminal/create|output|wait_for_exit|kill|release`, `elicitation/create|complete`, `auth/status_update`.
 - **Protocol:** `$/cancel_request`.
 - **Extensions:** `_`-prefixed methods via the `Extension` interface.
 
-Unions such as `SessionUpdate` and `ContentBlock` have one pointer field per variant. A variant this version does not know is kept verbatim in `Unknown`.
+The package applies these rules itself:
 
-The unstable methods (`providers/*`, `mcp/message`, `session/fork`) are not included. ACP v2 will be added as a sibling package once it is stable.
+- An agent answers every request before `initialize` with `-32600`.
+- Cancelling the context of a call sends `$/cancel_request`. A handler that returns its cancelled context's error answers `-32800`, or the `cancelled` result where the method has one.
+- `configOptions` entries that repeat an ID or carry a value of the wrong type answer `-32602`, as does such a value in `session/set_config_option`.
+
+The rest is yours: send only what the other side advertised, and answer an unknown session with `acp.SessionNotFound(id)`.
+
+Unions such as `SessionUpdate` and `ContentBlock` have one pointer field per variant. A variant this version does not know is kept verbatim in `Unknown`. In `SubagentUpdate` and `SessionMessage`, an omitted field and `null` mean different things: those fields are a `Patch`, made with `acp.Set(v)` or `acp.Clear[T]()`.
+
+The unstable methods (`providers/*`, `mcp/message`, `proxy/*`, `quota/*`, `session/fork|archive|unarchive|status`) are not included. ACP v2 will be added as a sibling package once it is stable.
 
 ## Schema
 
-`schema/v1` and `schema/v2` are copies of the official schemas. `make schema` refreshes them from the spec repo (`SCHEMA_REF=<tag>` pins a release; the default is `main`).
+`schema/v1` and `schema/v2` are copies of the official schemas. `make schema` refreshes them from the release tags pinned in the Makefile (`SCHEMA_V1_REF`, `SCHEMA_V2_REF`).
 
 `types.go` is maintained by hand. `TestTypesFollowSchema` fails when it drifts from `schema/v1`, naming what is out of line:
 - a missing type;
@@ -58,7 +66,7 @@ sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir})
 resp, err := conn.Prompt(ctx, acp.PromptRequest{SessionID: sess.SessionID, Prompt: blocks})
 ```
 
-`conn.Cancel` notifies the agent and resolves your pending permission prompts for that session as `cancelled`.
+`conn.Cancel` notifies the agent and resolves your pending permission prompts and elicitations for that session as cancelled.
 
 ## License
 

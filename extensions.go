@@ -14,8 +14,7 @@ type Extension interface {
 
 // CallExtension sends a "_"-prefixed request and decodes its result into result.
 func (p *peer) CallExtension(ctx context.Context, method string, params, result any) error {
-	_, err := p.conn.Call(ctx, method, params, result)
-	return err
+	return callInto(ctx, p.conn, method, params, result)
 }
 
 // NotifyExtension sends a "_"-prefixed notification.

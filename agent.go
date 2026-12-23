@@ -2,7 +2,6 @@ package acp
 
 import (
 	"context"
-	"errors"
 	"io"
 )
 
@@ -43,6 +42,18 @@ type (
 	SessionConfigSetter interface {
 		SetSessionConfigOption(ctx context.Context, req SetSessionConfigOptionRequest) (SetSessionConfigOptionResponse, error)
 	}
+	// SessionTitler answers a session that does not exist with SessionNotFound.
+	SessionTitler interface {
+		SetSessionTitle(ctx context.Context, req SetSessionTitleRequest) (SetSessionTitleResponse, error)
+	}
+	// SessionOptioner also takes ConfigOptions on every session setup request
+	// its agent supports.
+	SessionOptioner interface {
+		SessionOptions(ctx context.Context, req SessionOptionsRequest) (SessionOptionsResponse, error)
+	}
+	AuthStatuser interface {
+		AuthStatus(ctx context.Context, req AuthStatusRequest) (AuthStatusResponse, error)
+	}
 	LogoutHandler interface {
 		Logout(ctx context.Context, req LogoutRequest) (LogoutResponse, error)
 	}
@@ -67,18 +78,18 @@ func NewAgentConn(r io.Reader, w io.Writer) *AgentConn {
 // cancelled. It returns at once; wait on Done.
 func (c *AgentConn) Serve(ctx context.Context, agent Agent) {
 	m := map[string]method{
-		"initialize":   bind(agent.Initialize),
-		"authenticate": bind(agent.Authenticate),
-		"session/new":  bind(agent.NewSession),
-		"session/prompt": bind(func(ctx context.Context, req PromptRequest) (PromptResponse, error) {
-			ctx, done := c.prompts.track(ctx, req.SessionID)
-			defer done()
-			resp, err := agent.Prompt(ctx, req)
-			if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-				return PromptResponse{StopReason: StopReasonCancelled}, nil
+		"initialize": bind(func(ctx context.Context, req InitializeRequest) (InitializeResponse, error) {
+			resp, err := agent.Initialize(ctx, req)
+			if err == nil {
+				c.uninitialized.Store(false)
 			}
 			return resp, err
 		}),
+		"authenticate": bind(agent.Authenticate),
+		"session/new":  bind(agent.NewSession),
+		"session/prompt": bind(cancellable(&c.prompts, agent.Prompt,
+			func(req PromptRequest) SessionID { return req.SessionID },
+			PromptResponse{StopReason: StopReasonCancelled})),
 		"session/cancel": notify(func(ctx context.Context, n CancelNotification) error {
 			c.prompts.cancel(n.SessionID)
 			return agent.Cancel(ctx, n)
@@ -91,7 +102,11 @@ func (c *AgentConn) Serve(ctx context.Context, agent Agent) {
 	opt(m, agent, "session/delete", SessionDeleter.DeleteSession)
 	opt(m, agent, "session/set_mode", SessionModeSetter.SetSessionMode)
 	opt(m, agent, "session/set_config_option", SessionConfigSetter.SetSessionConfigOption)
+	opt(m, agent, "session/set_title", SessionTitler.SetSessionTitle)
+	opt(m, agent, "session/options", SessionOptioner.SessionOptions)
+	opt(m, agent, "auth/status", AuthStatuser.AuthStatus)
 	opt(m, agent, "logout", LogoutHandler.Logout)
+	c.uninitialized.Store(true)
 	c.serve(ctx, m, agent)
 }
 
@@ -138,4 +153,10 @@ func (c *AgentConn) CreateElicitation(ctx context.Context, req CreateElicitation
 
 func (c *AgentConn) CompleteElicitation(ctx context.Context, n CompleteElicitationNotification) error {
 	return c.conn.Notify(ctx, "elicitation/complete", n)
+}
+
+// AuthStatusUpdate reports a changed authentication status. Send it only when
+// it differs from the last status reported on this connection.
+func (c *AgentConn) AuthStatusUpdate(ctx context.Context, n AuthStatusUpdateNotification) error {
+	return c.conn.Notify(ctx, "auth/status_update", n)
 }

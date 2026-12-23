@@ -1,4 +1,4 @@
-// Translated once from the ACP v1 JSON schema (schema-v1.26.0) and maintained by hand.
+// Translated once from the ACP v1 JSON schema (schema-v1.39.1) and maintained by hand.
 
 package acp
 
@@ -6,6 +6,8 @@ import "encoding/json"
 
 // Authentication-related capabilities supported by the agent.
 type AgentAuthCapabilities struct {
+	// Whether the agent supports `auth/status` and sends `auth/status_update`.
+	Status *AuthStatusCapabilities `json:"status,omitempty"`
 	// Whether the agent supports the logout method.
 	Logout *LogoutCapabilities `json:"logout,omitempty"`
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
@@ -48,6 +50,24 @@ type AudioContent struct {
 	Data string `json:"data"`
 	// MIME type describing the encoded media payload.
 	MIMEType string `json:"mimeType"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// An account or credential the agent has configured. For display only: agents MUST NOT put secrets in any field, and clients MUST NOT use the fields as stable identifiers and SHOULD NOT log the name, email or organization.
+type AuthAccount struct {
+	// Human-readable name for the account, for example `OpenAI API key`.
+	Label string `json:"label"`
+	// Short description shown with the label, such as the credential source.
+	Description string `json:"description,omitempty"`
+	// Whether the agent currently uses this account by default; nil when it does not say.
+	Active *bool `json:"active,omitempty"`
+	// Display name of the user.
+	Name string `json:"name,omitempty"`
+	// Email address of the user.
+	Email string `json:"email,omitempty"`
+	// Display name of the organization, team, or workspace the account is using.
+	Organization string `json:"organization,omitempty"`
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
 }
@@ -115,6 +135,52 @@ type AuthenticateRequest struct {
 
 // Response to the `authenticate` method.
 type AuthenticateResponse struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Whether the user needs to sign in before the agent can start a session. Clients MUST treat a value they do not recognize as unknown.
+type AuthState string
+
+const (
+	// Credentials are configured. This does not guarantee that they are valid.
+	AuthStateAuthenticated AuthState = "authenticated"
+	// The user needs to sign in: credentials are missing, expired, or known to be invalid.
+	AuthStateUnauthenticated AuthState = "unauthenticated"
+	// No authentication is needed, for example because the agent uses a local model.
+	AuthStateNotRequired AuthState = "not_required"
+	// The agent cannot currently determine the state.
+	AuthStateUnknown AuthState = "unknown"
+)
+
+// Supplying `{}` means the agent supports `auth/status` and can send `auth/status_update`.
+type AuthStatusCapabilities struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Request parameters for `auth/status`. Agents MUST NOT change any state when they handle it, and MUST NOT reject it with ErrAuthRequired.
+type AuthStatusRequest struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Response to `auth/status`.
+type AuthStatusResponse struct {
+	// Whether the agent can start a session without the user signing in first.
+	State AuthState `json:"state"`
+	// The accounts and credentials the agent has configured, for display only.
+	Accounts []AuthAccount `json:"accounts,omitempty"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// The agent's authentication status changed. A complete snapshot that replaces the one the client holds; agents SHOULD send it only when it differs from the last status they reported.
+type AuthStatusUpdateNotification struct {
+	// Whether the agent can start a session without the user signing in first.
+	State AuthState `json:"state"`
+	// The accounts and credentials the agent has configured, for display only.
+	Accounts []AuthAccount `json:"accounts,omitempty"`
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
 }
@@ -201,6 +267,10 @@ type ClientCapabilities struct {
 	Terminal bool `json:"terminal,omitempty"`
 	// Session-related capabilities supported by the client.
 	Session *ClientSessionCapabilities `json:"session,omitempty"`
+	// Whether the client supports child sessions. Agents MUST NOT send their updates without it.
+	Subagents *SubagentCapabilities `json:"subagents,omitempty"`
+	// Whether the client supports `plan_update` and `plan_removed`. Without it, agents use `plan`.
+	Plan *PlanCapabilities `json:"plan,omitempty"`
 	// Authentication capabilities supported by the client. Determines which authentication method types the agent may include in its `InitializeResponse`.
 	Auth *AuthCapabilities `json:"auth,omitempty"`
 	// Elicitation capabilities supported by the client. Determines which elicitation modes the agent may use.
@@ -338,7 +408,7 @@ type ContentChunk struct {
 type Cost struct {
 	// Total cumulative cost for session.
 	Amount float64 `json:"amount"`
-	// ISO 4217 currency code (e.g., "USD", "EUR").
+	// Unit of the amount: an ISO 4217 currency code such as "USD", or another unit such as "credits".
 	Currency string `json:"currency"`
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
@@ -613,6 +683,12 @@ const (
 	ErrResourceNotFound ErrorCode = -32002
 )
 
+// Details of a failure that ended a child's foreground work.
+type ErrorStopReason struct {
+	// The failure, as a JSON-RPC error object. Agents SHOULD include it.
+	Error *Error `json:"error,omitempty"`
+}
+
 // File system capabilities that a client may support.
 type FileSystemCapabilities struct {
 	// Whether the Client supports `fs/read_text_file` requests.
@@ -629,6 +705,16 @@ type HttpHeader struct {
 	Name string `json:"name"`
 	// The value to set for the HTTP header.
 	Value string `json:"value"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Foreground work is not in progress. The parent can give the child more work.
+type IdleStateUpdate struct {
+	// Why foreground work stopped; empty when not reported.
+	StopReason StopReason `json:"stopReason,omitempty"`
+	// Set only with StopReasonError.
+	ErrorStopReason
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
 }
@@ -683,6 +769,18 @@ type InitializeResponse struct {
 	AgentInfo *Implementation `json:"agentInfo,omitempty"`
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// An initial value for a config option, sent in `configOptions` on a session setup request. The agent applies the entries in order and MUST ignore one whose option, type or value it does not offer; the setup response carries the resulting values.
+type InitialSessionConfigOption struct {
+	// The ID of the configuration option to set.
+	ConfigID SessionConfigID `json:"configId"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+	// "boolean" for a boolean value, empty for a value ID.
+	Type string `json:"type,omitempty"`
+	// The boolean value, or the value ID as a string.
+	Value json.RawMessage `json:"value,omitempty"`
 }
 
 // Schema for integer properties in an elicitation form.
@@ -747,6 +845,10 @@ type LoadSessionRequest struct {
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	// The ID of the session to load.
 	SessionID SessionID `json:"sessionId"`
+	// System-level instructions for the session. Only for agents that advertise `sessionCapabilities.systemPrompt`.
+	SystemPrompt *SystemPrompt `json:"systemPrompt,omitempty"`
+	// Initial config option values, in the order the agent lists the options. Only for agents that advertise `sessionCapabilities.options`.
+	ConfigOptions []InitialSessionConfigOption `json:"configOptions,omitempty"`
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
 }
@@ -875,6 +977,10 @@ type NewSessionRequest struct {
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	// List of MCP (Model Context Protocol) servers the agent should connect to.
 	MCPServers []MCPServer `json:"mcpServers"`
+	// System-level instructions for the session. Only for agents that advertise `sessionCapabilities.systemPrompt`.
+	SystemPrompt *SystemPrompt `json:"systemPrompt,omitempty"`
+	// Initial config option values, in the order the agent lists the options. Only for agents that advertise `sessionCapabilities.options`.
+	ConfigOptions []InitialSessionConfigOption `json:"configOptions,omitempty"`
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
 }
@@ -972,6 +1078,12 @@ type Plan struct {
 	Meta map[string]any `json:"_meta,omitempty"`
 }
 
+// Supplying `{}` means the client supports the `plan_update` and `plan_removed` session updates.
+type PlanCapabilities struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
 // A single entry in the execution plan.
 type PlanEntry struct {
 	// Human-readable description of what this task aims to accomplish.
@@ -1007,6 +1119,61 @@ const (
 	// The task has been successfully completed.
 	PlanEntryStatusCompleted PlanEntryStatus = "completed"
 )
+
+// Unique identifier for a plan within a session.
+type PlanID string
+
+// A plan represented as structured entries.
+type PlanItems struct {
+	// The plan ID to update.
+	PlanID PlanID `json:"planId"`
+	// All tasks with their current status; replaces the checklist with this ID.
+	Entries []PlanEntry `json:"entries"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// A plan represented as Markdown.
+type PlanMarkdown struct {
+	// The plan ID to update.
+	PlanID PlanID `json:"planId"`
+	// The complete plan as Markdown, not just the text that changed.
+	Content string `json:"content"`
+	// The absolute path of the file that holds this plan, if any.
+	Path string `json:"path,omitempty"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Removal notice for a plan identified by ID.
+type PlanRemoved struct {
+	// The plan ID to remove. Clients MUST ignore a removal for an unknown ID.
+	PlanID PlanID `json:"planId"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// A content update for a plan identified by ID.
+type PlanUpdate struct {
+	// Replaces the whole plan with this ID, even if its type changes.
+	Plan PlanUpdateContent `json:"plan"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Updated content for a plan.
+type PlanUpdateContent struct {
+	// Structured plan entries.
+	Items *PlanItems `tag:"items"`
+	// The complete plan as Markdown.
+	Markdown *PlanMarkdown `tag:"markdown"`
+	// Unknown holds a variant this version does not know, verbatim.
+	Unknown json.RawMessage
+}
+
+func (u PlanUpdateContent) MarshalJSON() ([]byte, error) { return marshalUnion("type", &u) }
+
+func (u *PlanUpdateContent) UnmarshalJSON(data []byte) error { return unmarshalUnion("type", data, u) }
 
 // Prompt capabilities supported by the agent in `session/prompt` requests.
 type PromptCapabilities struct {
@@ -1115,6 +1282,12 @@ type RequestPermissionResponse struct {
 	Meta map[string]any `json:"_meta,omitempty"`
 }
 
+// Foreground work is blocked on user action.
+type RequiresActionStateUpdate struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
 // A resource that the server is capable of reading, included in a prompt or tool call result.
 type ResourceLink struct {
 	// Optional annotations that help clients decide how to display or route this content.
@@ -1145,6 +1318,10 @@ type ResumeSessionRequest struct {
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	// List of MCP servers to connect to for this session.
 	MCPServers []MCPServer `json:"mcpServers,omitempty"`
+	// System-level instructions for the session. Only for agents that advertise `sessionCapabilities.systemPrompt`.
+	SystemPrompt *SystemPrompt `json:"systemPrompt,omitempty"`
+	// Initial config option values, in the order the agent lists the options. Only for agents that advertise `sessionCapabilities.options`.
+	ConfigOptions []InitialSessionConfigOption `json:"configOptions,omitempty"`
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
 }
@@ -1169,6 +1346,12 @@ const (
 	RoleUser Role = "user"
 )
 
+// Foreground work is in progress.
+type RunningStateUpdate struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
 // The user selected one of the provided options.
 type SelectedPermissionOutcome struct {
 	// The ID of the option the user selected.
@@ -1183,6 +1366,12 @@ type SessionAdditionalDirectoriesCapabilities struct {
 	Meta map[string]any `json:"_meta,omitempty"`
 }
 
+// Supplying `{}` means work in a subagent session can be cancelled without ending that session.
+type SessionCancelCapabilities struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
 // Session capabilities supported by the agent.
 type SessionCapabilities struct {
 	// Whether the agent supports `session/list`.
@@ -1191,6 +1380,12 @@ type SessionCapabilities struct {
 	Delete *SessionDeleteCapabilities `json:"delete,omitempty"`
 	// Whether the agent supports `additionalDirectories` on supported session lifecycle requests.
 	AdditionalDirectories *SessionAdditionalDirectoriesCapabilities `json:"additionalDirectories,omitempty"`
+	// Whether the agent supports `systemPrompt` on session setup requests.
+	SystemPrompt *SessionSystemPromptCapabilities `json:"systemPrompt,omitempty"`
+	// Whether the agent supports `session/options` and initial config option values.
+	Options *SessionOptionsCapabilities `json:"options,omitempty"`
+	// Whether the agent supports `session/set_title`.
+	Title *SessionTitleCapabilities `json:"title,omitempty"`
 	// Whether the agent supports `session/resume`.
 	Resume *SessionResumeCapabilities `json:"resume,omitempty"`
 	// Whether the agent supports `session/close`.
@@ -1246,6 +1441,8 @@ const (
 	SessionConfigOptionCategoryModel SessionConfigOptionCategory = "model"
 	// Model-related configuration parameter.
 	SessionConfigOptionCategoryModelConfig SessionConfigOptionCategory = "model_config"
+	// Response speed selector, such as a fast mode toggle.
+	SessionConfigOptionCategorySpeed SessionConfigOptionCategory = "speed"
 	// Thought/reasoning level selector.
 	SessionConfigOptionCategoryThoughtLevel SessionConfigOptionCategory = "thought_level"
 )
@@ -1337,6 +1534,34 @@ type SessionListCapabilities struct {
 	Meta map[string]any `json:"_meta,omitempty"`
 }
 
+// Creates or updates a message between sessions. Agents MUST only send it when the client advertised `subagents`.
+type SessionMessage struct {
+	// Identifier of this message within the enclosing session's transcript.
+	MessageID MessageID `json:"messageId"`
+	// The sending session.
+	SenderSessionID Patch[SessionID] `json:"senderSessionId,omitzero"`
+	// The receiving session.
+	RecipientSessionID Patch[SessionID] `json:"recipientSessionId,omitzero"`
+	// On an incoming view, the ID of the same message in the sender's transcript.
+	SenderMessageID Patch[MessageID] `json:"senderMessageId,omitzero"`
+	// On an outgoing view, the ID of the same message in the recipient's transcript.
+	RecipientMessageID Patch[MessageID] `json:"recipientMessageId,omitzero"`
+	// Replaces all content of the message.
+	Content Patch[[]ContentBlock] `json:"content,omitzero"`
+	// Metadata of the message.
+	Meta Patch[map[string]any] `json:"_meta,omitzero"`
+}
+
+// A content block appended to a message between sessions; its participants come from SessionMessage updates.
+type SessionMessageChunk struct {
+	// Identifier of this message within the enclosing session's transcript.
+	MessageID MessageID `json:"messageId"`
+	// A single content block appended to the message.
+	Content ContentBlock `json:"content"`
+	// Metadata scoped to this chunk.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
 // A mode the agent can operate in.
 type SessionMode struct {
 	// Stable identifier used to refer to this protocol object in later messages.
@@ -1372,8 +1597,72 @@ type SessionNotification struct {
 	Meta map[string]any `json:"_meta,omitempty"`
 }
 
+// Supplying `{}` means the agent supports `session/options` and accepts `configOptions` on every session setup method it supports.
+type SessionOptionsCapabilities struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Asks for the config options a session would start with. The agent MUST NOT create, resume or change a session or send `session/update` to answer it.
+type SessionOptionsRequest struct {
+	// The working directory the session would use. Must be an absolute path.
+	Cwd string `json:"cwd"`
+	// Additional workspace roots the session would use. Each path must be absolute.
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+	// An existing session, which need not be active on this connection; empty means a new one. A session that does not exist gets SessionNotFound.
+	SessionID SessionID `json:"sessionId,omitempty"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// A snapshot of the options a session would start with; the setup response has the ones it did start with.
+type SessionOptionsResponse struct {
+	// The mode state the session would start with, if the agent supports modes.
+	Modes *SessionModeState `json:"modes,omitempty"`
+	// The config options the session would start with.
+	ConfigOptions []SessionConfigOption `json:"configOptions,omitempty"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// A display-only reference to a session the tool call operates on. Agents MUST only send it when the client advertised `subagents`.
+type SessionReference struct {
+	// The referenced session.
+	SessionID SessionID `json:"sessionId"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
 // Capabilities for the `session/resume` method.
 type SessionResumeCapabilities struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Supplying `{}` means the agent supports `systemPrompt` on session setup requests in `append` mode.
+type SessionSystemPromptCapabilities struct {
+	// Delivery modes the agent supports in addition to `append`.
+	Mode *SessionSystemPromptModeCapabilities `json:"mode,omitempty"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// System prompt delivery modes the agent supports in addition to `append`.
+type SessionSystemPromptModeCapabilities struct {
+	// Whether the agent supports `override` mode.
+	Override *SessionSystemPromptOverrideCapabilities `json:"override,omitempty"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Supplying `{}` means the client can replace the agent's built-in default instructions.
+type SessionSystemPromptOverrideCapabilities struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Supplying `{}` means clients can set session titles with `session/set_title`.
+type SessionTitleCapabilities struct {
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
 }
@@ -1392,6 +1681,10 @@ type SessionUpdate struct {
 	ToolCallUpdate *ToolCallUpdate `tag:"tool_call_update"`
 	// The agent's execution plan for complex tasks. See protocol docs: [Agent Plan](https://agentclientprotocol.com/protocol/agent-plan)
 	Plan *Plan `tag:"plan"`
+	// Replaces a plan identified by ID.
+	PlanUpdate *PlanUpdate `tag:"plan_update"`
+	// Removes a plan identified by ID.
+	PlanRemoved *PlanRemoved `tag:"plan_removed"`
 	// Available commands are ready or have changed
 	AvailableCommandsUpdate *AvailableCommandsUpdate `tag:"available_commands_update"`
 	// The current mode of the session has changed
@@ -1408,6 +1701,12 @@ type SessionUpdate struct {
 	CompactionUpdate *CompactionUpdate `tag:"compaction_update"`
 	// A content block appended to a context compaction's retained summary.
 	CompactionSummaryChunk *CompactionSummaryChunk `tag:"compaction_summary_chunk"`
+	// A child session has been announced or updated.
+	SubagentUpdate *SubagentUpdate `tag:"subagent_update"`
+	// A message between sessions has been created or updated.
+	SessionMessage *SessionMessage `tag:"session_message"`
+	// A content block appended to a message between sessions.
+	SessionMessageChunk *SessionMessageChunk `tag:"session_message_chunk"`
 	// Unknown holds a variant this version does not know, verbatim.
 	Unknown json.RawMessage
 }
@@ -1455,6 +1754,42 @@ type SetSessionModeResponse struct {
 	Meta map[string]any `json:"_meta,omitempty"`
 }
 
+// Request parameters for renaming a session, which need not be active on this connection. The agent answers once the title is stored and SHOULD NOT replace it with one it generates.
+type SetSessionTitleRequest struct {
+	// The ID of the session to rename.
+	SessionID SessionID `json:"sessionId"`
+	// The new title. One the agent does not accept, or that is empty after normalization, gets ErrInvalidParams.
+	Title string `json:"title"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Response from setting the title of a session.
+type SetSessionTitleResponse struct {
+	// The title the agent stored, possibly normalized. Clients SHOULD display this one.
+	Title string `json:"title"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Foreground-work state of a child session. Each update is a whole snapshot; idle does not end the child.
+type StateUpdate struct {
+	// Foreground work is in progress.
+	Running *RunningStateUpdate `tag:"running"`
+	// Foreground work is not in progress.
+	Idle *IdleStateUpdate `tag:"idle"`
+	// Foreground work is blocked on user action.
+	RequiresAction *RequiresActionStateUpdate `tag:"requires_action"`
+	// The agent reported the state "unknown": it cannot currently determine the activity.
+	UnknownState *UnknownStateUpdate `tag:"unknown"`
+	// Unknown holds a variant this version does not know, verbatim.
+	Unknown json.RawMessage
+}
+
+func (u StateUpdate) MarshalJSON() ([]byte, error) { return marshalUnion("state", &u) }
+
+func (u *StateUpdate) UnmarshalJSON(data []byte) error { return unmarshalUnion("state", data, u) }
+
 // Reasons why an agent stops processing a prompt turn.
 type StopReason string
 
@@ -1469,6 +1804,8 @@ const (
 	StopReasonRefusal StopReason = "refusal"
 	// The turn was cancelled by the client via `session/cancel`.
 	StopReasonCancelled StopReason = "cancelled"
+	// Something failed. Only in an IdleStateUpdate; a failed prompt answers with an error.
+	StopReasonError StopReason = "error"
 )
 
 // String format types for string properties in elicitation schemas.
@@ -1516,6 +1853,60 @@ type StringPropertySchema struct {
 	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
 	Meta map[string]any `json:"_meta,omitempty"`
 }
+
+// Supplying `{}` means the client supports child sessions: `subagent_update`, `session_message` and `session_message_chunk`, and the limits on what it may send for a child.
+type SubagentCapabilities struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// What the client may send for a child session. Anything not listed is not permitted.
+type SubagentSessionCapabilities struct {
+	// Permits `session/cancel` for this child.
+	Cancel *SessionCancelCapabilities `json:"cancel,omitempty"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// Announces a child session of the enclosing session, or updates it. Agents MUST send it before anything else that names the child, and only when the client advertised `subagents`.
+type SubagentUpdate struct {
+	// The ID identifying the child in all ACP messages.
+	SessionID SessionID `json:"sessionId"`
+	// The parent's display title for this child.
+	Title Patch[string] `json:"title,omitzero"`
+	// The parent's description of the child's role or purpose.
+	Description Patch[string] `json:"description,omitzero"`
+	// What the client may send for this child; replaced as a whole. Never set or cleared permits nothing.
+	Capabilities Patch[SubagentSessionCapabilities] `json:"capabilities,omitzero"`
+	// Current state snapshot. Cleared means unconfirmed, not idle.
+	State Patch[StateUpdate] `json:"state,omitzero"`
+	// The child's working directory, an absolute path. While unset, the child inherits its parent's.
+	Cwd Patch[string] `json:"cwd,omitzero"`
+	// Additional workspace roots for the child, absolute paths. While unset, the child inherits its parent's; an empty list means none.
+	AdditionalDirectories Patch[[]string] `json:"additionalDirectories,omitzero"`
+	// Metadata of the child.
+	Meta Patch[map[string]any] `json:"_meta,omitzero"`
+}
+
+// Client-provided system-level instructions for a session. An agent that cannot apply them MUST return an error (ErrInvalidParams is recommended) and not set up the session.
+type SystemPrompt struct {
+	// How the agent combines the content with its own instructions.
+	Mode SystemPromptMode `json:"mode"`
+	// The system prompt content: text blocks only, at least one.
+	Content []ContentBlock `json:"content"`
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
+
+// How the agent combines a client-provided system prompt with its own instructions. Agents MUST return an error for a mode they do not support.
+type SystemPromptMode string
+
+const (
+	// Add the content to the agent's own instructions.
+	SystemPromptModeAppend SystemPromptMode = "append"
+	// Replace the agent's built-in default instructions. Only for agents that advertise `sessionCapabilities.systemPrompt.mode.override`.
+	SystemPromptModeOverride SystemPromptMode = "override"
+)
 
 // Embed a terminal created with `terminal/create` by its id.
 type Terminal struct {
@@ -1622,6 +2013,8 @@ type ToolCallContent struct {
 	Diff *Diff `tag:"diff"`
 	// Embed a terminal created with `terminal/create` by its id.
 	Terminal *Terminal `tag:"terminal"`
+	// Link to a session the tool call operates on.
+	Session *SessionReference `tag:"session"`
 	// Unknown holds a variant this version does not know, verbatim.
 	Unknown json.RawMessage
 }
@@ -1706,6 +2099,12 @@ const (
 	// Other tool types (default).
 	ToolKindOther ToolKind = "other"
 )
+
+// The agent cannot currently determine foreground activity. Not an outcome: it does not end the work or the session.
+type UnknownStateUpdate struct {
+	// The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.
+	Meta map[string]any `json:"_meta,omitempty"`
+}
 
 // All text that was typed after the command name is provided as input.
 type UnstructuredCommandInput struct {

@@ -65,6 +65,7 @@ func (c *testClient) RequestPermission(context.Context, RequestPermissionRequest
 	return RequestPermissionResponse{Outcome: RequestPermissionOutcome{Selected: &SelectedPermissionOutcome{OptionID: "yes"}}}, nil
 }
 
+// pair connects agent to a client that has initialized it.
 func pair(t *testing.T, agent *testAgent) (*ClientConn, *testClient) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -76,15 +77,15 @@ func pair(t *testing.T, agent *testAgent) (*ClientConn, *testClient) {
 	client := &testClient{updates: make(chan SessionUpdate, 8)}
 	cc := Connect(ctx, client, toClientR, toAgentW)
 	t.Cleanup(func() { _ = cc.Close(); _ = agent.conn.Close() })
+	if init, err := cc.Initialize(ctx, InitializeRequest{ProtocolVersion: V1}); err != nil || init.ProtocolVersion != V1 {
+		t.Fatalf("initialize = %+v, %v", init, err)
+	}
 	return cc, client
 }
 
 func TestPromptStreamsAsksAndEnds(t *testing.T) {
 	cc, client := pair(t, &testAgent{})
 	ctx := context.Background()
-	if init, err := cc.Initialize(ctx, InitializeRequest{ProtocolVersion: V1}); err != nil || init.ProtocolVersion != V1 {
-		t.Fatalf("initialize = %+v, %v", init, err)
-	}
 	sess, err := cc.NewSession(ctx, NewSessionRequest{Cwd: "/tmp"})
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +141,15 @@ func TestUnionsRoundTrip(t *testing.T) {
 		{new(SessionUpdate), `{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}`},
 		{new(SessionUpdate), `{"sessionUpdate":"plan","entries":[{"content":"a","priority":"high","status":"pending"}]}`},
 		{new(SessionUpdate), `{"sessionUpdate":"current_mode_update","currentModeId":"auto"}`},
+		{new(SessionUpdate), `{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"p1","content":"# Plan"}}`},
+		{new(SessionUpdate), `{"sessionUpdate":"plan_removed","planId":"p1"}`},
+		{new(SessionUpdate), `{"sessionUpdate":"subagent_update","sessionId":"c1","title":"Tests","capabilities":{"cancel":{}},"additionalDirectories":[]}`},
+		{new(SessionUpdate), `{"sessionUpdate":"subagent_update","sessionId":"c1","title":null,"capabilities":null,"state":null}`},
+		{new(SessionUpdate), `{"sessionUpdate":"subagent_update","sessionId":"c1","state":{"state":"idle","stopReason":"error","error":{"code":-32000,"message":"no"}}}`},
+		{new(SessionUpdate), `{"sessionUpdate":"subagent_update","sessionId":"c1","state":{"state":"unknown"}}`},
+		{new(SessionUpdate), `{"sessionUpdate":"session_message","messageId":"m1","senderSessionId":"s1","content":[{"type":"text","text":"hi"}]}`},
 		{new(SessionUpdate), `{"sessionUpdate":"brand_new_kind","x":1}`},
+		{new(ToolCallContent), `{"type":"session","sessionId":"c1"}`},
 		{new(ContentBlock), `{"type":"image","data":"AA==","mimeType":"image/png"}`},
 		{new(ToolCallContent), `{"type":"diff","path":"a.go","oldText":"a","newText":"b"}`},
 		{new(RequestPermissionOutcome), `{"outcome":"cancelled"}`},
