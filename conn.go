@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,7 +80,8 @@ func callInto(ctx context.Context, c jsonrpc2.Conn, name string, params, result 
 	if !isCancelled(ctx, err) {
 		return err
 	}
-	if raw, idErr := json.Marshal(id); idErr == nil {
+	if num, ok := id.Number(); ok { // the connection numbers its calls
+		raw := json.RawMessage(strconv.FormatInt(num, 10))
 		// Not waited for: a peer that stopped reading must not hold up the caller.
 		go func() {
 			_ = c.Notify(context.WithoutCancel(ctx), "$/cancel_request", CancelRequestNotification{RequestID: raw})

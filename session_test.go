@@ -100,7 +100,7 @@ func TestSessionSettings(t *testing.T) {
 	cc, agent, client := settingsPair(t)
 	ctx := t.Context()
 	_, err := cc.NewSession(ctx, NewSessionRequest{Cwd: "/tmp"})
-	wantCode(t, "session/new before initialize", err, ErrInvalidRequest)
+	_ = wantCode(t, "session/new before initialize", err, ErrInvalidRequest)
 	if _, err := cc.Initialize(ctx, InitializeRequest{ProtocolVersion: V1}); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestSessionSettings(t *testing.T) {
 		"no value":          {{ConfigID: "model"}},
 	} {
 		_, err := cc.NewSession(ctx, NewSessionRequest{Cwd: "/tmp", ConfigOptions: options})
-		wantCode(t, name, err, ErrInvalidParams)
+		_ = wantCode(t, name, err, ErrInvalidParams)
 	}
 
 	if resp, err := cc.SetSessionTitle(ctx, SetSessionTitleRequest{SessionID: "s1", Title: "T"}); err != nil || resp.Title != "T" {
@@ -149,7 +149,7 @@ func TestCallerCancelReachesHandler(t *testing.T) {
 	}
 	select {
 	case <-agent.cancelled:
-	case <-time.After(5 * time.Second):
+	case <-time.After(2 * time.Second): // before the pair's own deadline ends the handler
 		t.Fatal("the agent's handler was not cancelled")
 	}
 }
