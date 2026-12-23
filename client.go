@@ -31,9 +31,15 @@ type (
 		KillTerminal(ctx context.Context, req KillTerminalRequest) (KillTerminalResponse, error)
 		ReleaseTerminal(ctx context.Context, req ReleaseTerminalRequest) (ReleaseTerminalResponse, error)
 	}
+	// Elicitor's CreateElicitation ctx is cancelled when this side cancels the
+	// session's prompt; returning ctx's error then answers the "cancel" action.
 	Elicitor interface {
 		CreateElicitation(ctx context.Context, req CreateElicitationRequest) (CreateElicitationResponse, error)
 		CompleteElicitation(ctx context.Context, n CompleteElicitationNotification) error
+	}
+	AuthStatusWatcher interface {
+		// AuthStatusUpdate receives the whole new status, replacing the last one.
+		AuthStatusUpdate(ctx context.Context, n AuthStatusUpdateNotification) error
 	}
 )
 
@@ -41,8 +47,8 @@ type (
 // calls the agent.
 type ClientConn struct {
 	*peer
-	permissions sessions
-	cmd         *exec.Cmd
+	asks sessions // permission requests and elicitations waiting on the user
+	cmd  *exec.Cmd
 }
 
 // Connect serves client over r and w, the agent's stdout and stdin.
@@ -50,15 +56,9 @@ func Connect(ctx context.Context, client Client, r io.Reader, w io.Writer) *Clie
 	c := &ClientConn{peer: newPeer(stdio{r, w})}
 	m := map[string]method{
 		"session/update": notify(client.SessionUpdate),
-		"session/request_permission": bind(func(ctx context.Context, req RequestPermissionRequest) (RequestPermissionResponse, error) {
-			ctx, done := c.permissions.track(ctx, req.SessionID)
-			defer done()
-			resp, err := client.RequestPermission(ctx, req)
-			if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-				return RequestPermissionResponse{Outcome: RequestPermissionOutcome{Cancelled: &RequestPermissionOutcomeCancelled{}}}, nil
-			}
-			return resp, err
-		}),
+		"session/request_permission": bind(cancellable(&c.asks, client.RequestPermission,
+			func(req RequestPermissionRequest) SessionID { return req.SessionID },
+			RequestPermissionResponse{Outcome: RequestPermissionOutcome{Cancelled: &RequestPermissionOutcomeCancelled{}}})),
 	}
 	opt(m, client, "fs/read_text_file", FileSystem.ReadTextFile)
 	opt(m, client, "fs/write_text_file", FileSystem.WriteTextFile)
@@ -67,9 +67,14 @@ func Connect(ctx context.Context, client Client, r io.Reader, w io.Writer) *Clie
 	opt(m, client, "terminal/wait_for_exit", Terminals.WaitForTerminalExit)
 	opt(m, client, "terminal/kill", Terminals.KillTerminal)
 	opt(m, client, "terminal/release", Terminals.ReleaseTerminal)
-	opt(m, client, "elicitation/create", Elicitor.CreateElicitation)
 	if e, ok := client.(Elicitor); ok {
+		m["elicitation/create"] = bind(cancellable(&c.asks, e.CreateElicitation,
+			func(req CreateElicitationRequest) SessionID { return req.SessionID },
+			CreateElicitationResponse{Action: "cancel"}))
 		m["elicitation/complete"] = notify(e.CompleteElicitation)
+	}
+	if w, ok := client.(AuthStatusWatcher); ok {
+		m["auth/status_update"] = notify(w.AuthStatusUpdate)
 	}
 	c.serve(ctx, m, client)
 	return c
@@ -147,6 +152,22 @@ func (c *ClientConn) SetSessionConfigOption(ctx context.Context, req SetSessionC
 	return call[SetSessionConfigOptionResponse](ctx, c.conn, "session/set_config_option", req)
 }
 
+// SetSessionTitle renames a session; show the title in the response, which the
+// agent may have normalized.
+func (c *ClientConn) SetSessionTitle(ctx context.Context, req SetSessionTitleRequest) (SetSessionTitleResponse, error) {
+	return call[SetSessionTitleResponse](ctx, c.conn, "session/set_title", req)
+}
+
+// SessionOptions asks for the config options a session would start with, without
+// creating it. Send the user's choices as ConfigOptions on the setup request.
+func (c *ClientConn) SessionOptions(ctx context.Context, req SessionOptionsRequest) (SessionOptionsResponse, error) {
+	return call[SessionOptionsResponse](ctx, c.conn, "session/options", req)
+}
+
+func (c *ClientConn) AuthStatus(ctx context.Context, req AuthStatusRequest) (AuthStatusResponse, error) {
+	return call[AuthStatusResponse](ctx, c.conn, "auth/status", req)
+}
+
 // Prompt runs one turn and blocks until the agent answers with a stop reason;
 // updates arrive meanwhile through Client.SessionUpdate.
 func (c *ClientConn) Prompt(ctx context.Context, req PromptRequest) (PromptResponse, error) {
@@ -154,8 +175,8 @@ func (c *ClientConn) Prompt(ctx context.Context, req PromptRequest) (PromptRespo
 }
 
 // Cancel asks the agent to stop the session's turn and resolves this side's
-// pending permission requests for it as "cancelled".
+// pending permission requests and elicitations for it as cancelled.
 func (c *ClientConn) Cancel(ctx context.Context, n CancelNotification) error {
-	c.permissions.cancel(n.SessionID)
+	c.asks.cancel(n.SessionID)
 	return c.conn.Notify(ctx, "session/cancel", n)
 }
